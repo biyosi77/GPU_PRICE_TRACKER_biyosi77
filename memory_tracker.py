@@ -58,7 +58,7 @@ TRACKED_ITEMS: List[Tuple[str, List[str]]] = [
     ("SLC 2Gb", ["SLC 2Gb 256MBx8"]),
     ("MLC 64Gb", ["MLC 64Gb 8GBx8"]),
     ("MLC 32Gb", ["MLC 32Gb 4GBx8"]),
-    ("512Gb TLC Wafer", ["512Gb TLC"]),
+    ("DDR4 8Gb", ["512Gb TLC"]),
     ("256Gb TLC Wafer", ["256Gb TLC"]),
     ("DDR5 8GB Contract", ["DDR5 8GB SO-DIMM"]),
     ("DDR4 16GB Contract", ["DDR4 16GB SO-DIMM"]),
@@ -70,7 +70,7 @@ CHART_ITEMS = [
     "DDR4 16Gb",
     "DDR5 RDIMM 32GB",
     "DDR5 UDIMM 16GB",
-    "512Gb TLC Wafer",
+    "DDR4 8Gb",
     "MLC 64Gb",
 ]
 
@@ -200,7 +200,7 @@ def _calc_pct_change(df: pd.DataFrame, col: str, days_back: int) -> Optional[flo
     return round(((cur_val - prev_val) / prev_val) * 100, 2)
 
 
-def generate_memory_chart(df: pd.DataFrame, days: int = 30) -> Path:
+def generate_memory_chart(df: pd.DataFrame, days: int = 2000) -> Path:
     """Render minimalist dark-mode 2x3 chart for key DRAM & NAND prices."""
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -252,9 +252,9 @@ def generate_memory_chart(df: pd.DataFrame, days: int = 30) -> Path:
                 ax.scatter(x_dt, y_vals, color=line_col, s=48, zorder=4)
 
             ax.set_ylim(y_bot, y_top)
-            ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%y-%m"))
             if len(x_dt) >= 12:
-                ax.xaxis.set_major_locator(mdates.DayLocator(interval=5))
+                ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=6))
             else:
                 ax.set_xticks(x_dt)
             ax.set_title(f"{item}  (${y_vals[-1]:,.2f})", loc="left", color=text_main, fontsize=11, fontweight="bold", pad=8)
