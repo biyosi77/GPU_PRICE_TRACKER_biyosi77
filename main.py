@@ -5,16 +5,18 @@ Daily AI GPU Rental Price Tracker
   1. Vast.ai Public API (console.vast.ai/api/v0/bundles/)
   2. RunPod Public GraphQL API (api.runpod.io/graphql)
   3. Price of Compute Public API (priceofcompute.com/api/v1/prices/:sku & /history/:sku?format=csv)
+- Auto-detects next-gen GPUs (GB200, VR200 / Vera Rubin) as soon as they appear on marketplaces
 - Normalizes metrics, calculates DoD (1D), WoW (7D), and MoM (30D) delta ($) & % changes
 - Appends/upserts to data/daily_gpu_prices.csv and data/daily_gpu_prices.json
 - Generates minimalist dark-mode 30-day daily trend chart (reports/gpu_daily_trends.png)
 - Generates Markdown briefing report in reports/
-- Sends Telegram briefing if TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are set
+- Sends Telegram briefing + chart if TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are set
 """
 
 import argparse
 import io
 import json
+import math
 import os
 import statistics
 from datetime import datetime, timezone, timedelta
@@ -38,7 +40,7 @@ CSV_PATH = DATA_DIR / "daily_gpu_prices.csv"
 JSON_PATH = DATA_DIR / "daily_gpu_prices.json"
 CHART_PATH = REPORTS_DIR / "gpu_daily_trends.png"
 
-TARGET_MODELS = [
+CORE_MODELS = [
     "H100 SXM",
     "H100 PCIe",
     "H200",
@@ -47,13 +49,23 @@ TARGET_MODELS = [
     "A100 80GB",
 ]
 
+# 신규 세대 자동 감지 대상: 마켓플레이스에 첫 호가가 뜨면 자동으로 리포트/차트/텔레그램에 포함
+WATCH_MODELS = [
+    "GB200",
+    "VR200",
+]
+
+TARGET_MODELS = CORE_MODELS + WATCH_MODELS
+
 POC_SLUGS = {
-    "H100 SXM": "h100-sxm",
-    "H100 PCIe": "h100-pcie",
-    "H200": "h200-sxm",
-    "B200": "b200",
-    "B300": "b300",
-    "A100 80GB": "a100-sxm-80gb",
+    "H100 SXM": ["h100-sxm"],
+    "H100 PCIe": ["h100-pcie"],
+    "H200": ["h200-sxm"],
+    "B200": ["b200"],
+    "B300": ["b300"],
+    "A100 80GB": ["a100-sxm-80gb"],
+    "GB200": ["gb200"],
+    "VR200": ["vr200", "vera-rubin", "rubin"],
 }
 
 HEADERS = {
@@ -64,6 +76,10 @@ HEADERS = {
 
 def normalize_vast_model(gpu_name: str, gpu_ram_mb: float = 0) -> Optional[str]:
     name = (gpu_name or "").upper().strip()
+    if "VR200" in name or "RUBIN" in name:
+        return "VR200"
+    if "GB200" in name:
+        return "GB200"
     if "B300" in name:
         return "B300"
     if "B200" in name:
@@ -84,6 +100,10 @@ def normalize_vast_model(gpu_name: str, gpu_ram_mb: float = 0) -> Optional[str]:
 
 def normalize_runpod_model(gpu_id: str, display_name: str, mem_gb: float = 0) -> Optional[str]:
     text = f"{gpu_id} {display_name}".upper()
+    if "VR200" in text or "RUBIN" in text:
+        return "VR200"
+    if "GB200" in text:
+        return "GB200"
     if "B300" in text:
         return "B300"
     if "B200" in text:
@@ -250,7 +270,6 @@ def _fetch_poc_history_series(slug: str, timeout: int = 15) -> Dict[str, float]:
                     if isinstance(payload.get(key), list):
                         rows = payload[key]
                         break
-                # Handle dict-of-lists e.g. {"on_demand": [{"day": ..., "usd_per_gpu_hr": ...}]}
                 if not rows and isinstance(payload.get("series"), dict):
                     od_list = payload["series"].get("on_demand") or []
                     if isinstance(od_list, list):
@@ -282,44 +301,46 @@ def _fetch_poc_history_series(slug: str, timeout: int = 15) -> Dict[str, float]:
 
 def fetch_priceofcompute_data(timeout: int = 15) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
-    for model, slug in POC_SLUGS.items():
-        try:
-            resp = requests.get(
-                f"https://priceofcompute.com/api/v1/prices/{slug}",
-                headers=HEADERS,
-                timeout=timeout,
-            )
-            if resp.status_code != 200:
+    for model, slugs in POC_SLUGS.items():
+        for slug in slugs:
+            try:
+                resp = requests.get(
+                    f"https://priceofcompute.com/api/v1/prices/{slug}",
+                    headers=HEADERS,
+                    timeout=timeout,
+                )
+                if resp.status_code != 200:
+                    continue
+                payload = resp.json()
+                prices = payload.get("prices", {})
+                providers = payload.get("providers", [])
+                od_list = [
+                    float(p["usd_per_gpu_hr"])
+                    for p in providers
+                    if p.get("pricing_type") == "on_demand" and p.get("usd_per_gpu_hr")
+                ]
+                spot_list = [
+                    float(p["usd_per_gpu_hr"])
+                    for p in providers
+                    if p.get("pricing_type") in ("spot", "interruptible", "community")
+                    and p.get("usd_per_gpu_hr")
+                ]
+
+                history_series = _fetch_poc_history_series(slug, timeout=timeout)
+                print(f"[PriceOfCompute] {model}: {len(history_series)} daily history points loaded")
+
+                out[model] = {
+                    "od_median": (prices.get("on_demand") or {}).get("usd_per_gpu_hr"),
+                    "od_providers": (prices.get("on_demand") or {}).get("providers", len(od_list)),
+                    "spot_median": (prices.get("spot") or prices.get("community") or {}).get("usd_per_gpu_hr"),
+                    "od_list": od_list,
+                    "spot_list": spot_list,
+                    "history": history_series,
+                }
+                break
+            except Exception as exc:
+                print(f"[PriceOfCompute] {model} ({slug}) warning: {exc}")
                 continue
-            payload = resp.json()
-            prices = payload.get("prices", {})
-            providers = payload.get("providers", [])
-            od_list = [
-                float(p["usd_per_gpu_hr"])
-                for p in providers
-                if p.get("pricing_type") == "on_demand" and p.get("usd_per_gpu_hr")
-            ]
-            spot_list = [
-                float(p["usd_per_gpu_hr"])
-                for p in providers
-                if p.get("pricing_type") in ("spot", "interruptible", "community")
-                and p.get("usd_per_gpu_hr")
-            ]
-
-            history_series = _fetch_poc_history_series(slug, timeout=timeout)
-            print(f"[PriceOfCompute] {model}: {len(history_series)} daily history points loaded")
-
-            out[model] = {
-                "od_median": (prices.get("on_demand") or {}).get("usd_per_gpu_hr"),
-                "od_providers": (prices.get("on_demand") or {}).get("providers", len(od_list)),
-                "spot_median": (prices.get("spot") or prices.get("community") or {}).get("usd_per_gpu_hr"),
-                "od_list": od_list,
-                "spot_list": spot_list,
-                "history": history_series,
-            }
-        except Exception as exc:
-            print(f"[PriceOfCompute] {model} warning: {exc}")
-            continue
     return out
 
 
@@ -392,6 +413,14 @@ def aggregate_daily_records(today_str: str) -> Tuple[List[Dict[str, Any]], Dict[
             else (round(statistics.median(spot_pool), 2) if spot_pool else None)
         )
 
+        avail_gpus = int(v.get("available_gpus") or 0)
+        rp_secure = round(float(rp["secure_price"]), 2) if rp.get("secure_price") else None
+        has_live = any([od_min is not None, od_median is not None, avail_gpus > 0, rp_secure is not None])
+
+        # WATCH_MODELS(GB200, VR200)는 실제 호가/물량이 포착될 때만 기록
+        if model in WATCH_MODELS and not has_live:
+            continue
+
         records.append(
             {
                 "date": today_str,
@@ -401,8 +430,8 @@ def aggregate_daily_records(today_str: str) -> Tuple[List[Dict[str, Any]], Dict[
                 "ondemand_mean_usd": od_mean,
                 "spot_min_usd": spot_min,
                 "spot_median_usd": spot_median,
-                "vast_available_gpus": int(v.get("available_gpus") or 0),
-                "runpod_secure_usd": round(float(rp["secure_price"]), 2) if rp.get("secure_price") else None,
+                "vast_available_gpus": avail_gpus,
+                "runpod_secure_usd": rp_secure,
                 "runpod_stock_status": rp.get("stock_status") or "N/A",
                 "poc_providers": int(poc.get("od_providers") or 0),
             }
@@ -427,14 +456,13 @@ def upsert_timeseries(
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     external_history = external_history or {}
 
-    # Seed past 30 days of historical daily points if available from external_history
     backfill_rows: List[Dict[str, Any]] = []
     if external_history and backfill_days > 0:
         today_dt = datetime.now(KST).date()
         cutoff_str = (today_dt - timedelta(days=backfill_days)).strftime("%Y-%m-%d")
         for model, hist_map in external_history.items():
             for d_str, val in hist_map.items():
-                if d_str >= cutoff_str and d_str < today_dt.strftime("%Y-%m-%d"):
+                if cutoff_str <= d_str < today_dt.strftime("%Y-%m-%d"):
                     backfill_rows.append(
                         {
                             "date": d_str,
@@ -452,7 +480,6 @@ def upsert_timeseries(
 
     combined = pd.concat(frames, ignore_index=True)
     combined["date"] = pd.to_datetime(combined["date"]).dt.strftime("%Y-%m-%d")
-    # Prefer existing full rows or today's new_records over sparse backfill rows
     combined = combined.drop_duplicates(subset=["date", "gpu_model"], keep="last")
     combined = combined.sort_values(["date", "gpu_model"]).reset_index(drop=True)
 
@@ -515,14 +542,22 @@ def upsert_timeseries(
     return combined
 
 
+def _active_models_for_date(df: pd.DataFrame, target_date: str) -> List[str]:
+    present = set(df[df["date"] == target_date]["gpu_model"].dropna().tolist())
+    return [m for m in TARGET_MODELS if m in CORE_MODELS or m in present]
+
+
 def generate_daily_charts(
     df: pd.DataFrame,
     external_history: Optional[Dict[str, Dict[str, float]]] = None,
     days: int = 30,
+    target_date: Optional[str] = None,
 ) -> Path:
     """Render minimalist dark-mode daily area/line charts (Silicon Data style)."""
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     external_history = external_history or {}
+    ref_date = target_date or str(df["date"].max())
+    plot_models = _active_models_for_date(df, ref_date)
 
     bg_outer = "#0D1017"
     bg_panel = "#12161F"
@@ -532,14 +567,20 @@ def generate_daily_charts(
     text_muted = "#94A3B8"
     line_col = "#64D2FF"
 
-    fig, axes = plt.subplots(2, 3, figsize=(14, 8.5), dpi=180)
+    ncols = 3
+    nrows = math.ceil(len(plot_models) / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(14, 4.25 * nrows), dpi=180)
     fig.patch.set_facecolor(bg_outer)
-    axes_flat = axes.flatten()
+    axes_flat = np.array(axes).flatten()
 
     cmap = LinearSegmentedColormap.from_list("cyan_fade", [(0.39, 0.82, 1.0, 0.0), (0.39, 0.82, 1.0, 0.24)])
 
-    for idx, model in enumerate(TARGET_MODELS):
-        ax = axes_flat[idx]
+    for idx, ax in enumerate(axes_flat):
+        if idx >= len(plot_models):
+            ax.set_visible(False)
+            continue
+
+        model = plot_models[idx]
         ax.set_facecolor(bg_panel)
         for spine in ax.spines.values():
             spine.set_color(border_col)
@@ -608,7 +649,7 @@ def generate_daily_charts(
     fig.text(
         0.03,
         0.015,
-        "Source: Vast.ai, RunPod, Price of Compute · Auto-updated daily",
+        "Source: Vast.ai, RunPod, Price of Compute · Auto-updated daily (Watchlist: GB200, VR200)",
         color=text_muted,
         fontsize=8.5,
     )
@@ -687,8 +728,8 @@ def generate_markdown_report(df: pd.DataFrame, target_date: str) -> str:
 
 
 def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+    token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not chat_id:
         print("[Telegram] TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set; skipping.")
         return
@@ -700,8 +741,9 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
     msg_lines = [f"📊 <b>AI GPU 일일 임대가격 브리핑 ({target_date})</b>\n"]
     for _, r in today_df.iterrows():
         avail = int(r["vast_available_gpus"]) if pd.notna(r["vast_available_gpus"]) else 0
+        badge = "🆕 " if r["gpu_model"] in WATCH_MODELS else ""
         msg_lines.append(
-            f"• <b>{r['gpu_model']}</b>: 중간값 {fmt_usd(r['ondemand_median_usd'])} "
+            f"• {badge}<b>{r['gpu_model']}</b>: 중간값 {fmt_usd(r['ondemand_median_usd'])} "
             f"(최저 {fmt_usd(r['ondemand_min_usd'])} | 스팟 {fmt_usd(r['spot_median_usd'])})\n"
             f"  └ 1D: {fmt_delta(r.get('dod_change_usd'), r.get('dod_change_pct'))} | "
             f"7D: {fmt_delta(r.get('wow_7d_change_usd'), r.get('wow_7d_change_pct'))} | "
@@ -713,7 +755,6 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
         json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
         timeout=15,
     )
-    resp.raise_for_status()
     resp.raise_for_status()
     if CHART_PATH.exists():
         with open(CHART_PATH, "rb") as img_f:
@@ -748,7 +789,7 @@ def main() -> None:
         records, ext_hist = aggregate_daily_records(today_str)
         df = upsert_timeseries(records, ext_hist, backfill_days=30)
 
-    generate_daily_charts(df, ext_hist)
+    generate_daily_charts(df, ext_hist, target_date=target_date)
     report = generate_markdown_report(df, target_date)
     print(report)
     send_telegram_briefing(df, target_date)
