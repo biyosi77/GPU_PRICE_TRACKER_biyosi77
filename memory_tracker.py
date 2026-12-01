@@ -162,13 +162,17 @@ def upsert_memory_timeseries(today_str: str, prices: Dict[str, float]) -> pd.Dat
 
     new_df = pd.DataFrame([new_row], columns=cols)
     if CSV_PATH.exists():
-        hist_df = pd.read_csv(CSV_PATH)
+        hist_df = pd.read_csv(CSV_PATH, encoding="utf-8-sig")
+        hist_df.columns = [str(c).lstrip("\ufeff").strip() for c in hist_df.columns]
+        hist_df = hist_df.loc[:, ~hist_df.columns.duplicated(keep="last")]
         for c in cols:
             if c not in hist_df.columns:
                 hist_df[c] = None
         combined = pd.concat([hist_df[cols], new_df], ignore_index=True)
     else:
         combined = new_df
+
+    combined = combined.loc[:, ~combined.columns.duplicated(keep="last")]
 
     combined["date"] = pd.to_datetime(combined["date"]).dt.strftime("%Y-%m-%d")
     combined = combined.drop_duplicates(subset=["date"], keep="last")
