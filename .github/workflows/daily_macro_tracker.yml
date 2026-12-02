@@ -3,7 +3,7 @@ name: Daily US Macro & Market Tracker
 on:
   schedule:
     # 매일 07:00 KST (= 전일 22:00 UTC)
-    - cron: '0 22 * * *'
+    - cron: '23 22 * * *'
   workflow_dispatch:
 
 jobs:
