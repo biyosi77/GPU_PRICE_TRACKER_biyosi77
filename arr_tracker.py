@@ -27,6 +27,8 @@ import matplotlib.dates as mdates
 import pandas as pd
 import requests
 
+from report_branding import REPORT_CREDIT, add_chart_credit
+
 KST = timezone(timedelta(hours=9))
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -181,6 +183,7 @@ def generate_arr_charts(arr_df: pd.DataFrame, compute_df: pd.DataFrame) -> Path:
         fontsize=8.5,
     )
     plt.tight_layout(rect=[0.01, 0.045, 0.99, 0.91])
+    add_chart_credit(fig, footer_y=0.02)
     plt.savefig(CHART_PATH, dpi=180, facecolor=bg_outer)
     plt.close(fig)
     print(f"[Chart] Saved ARR trend chart to {CHART_PATH}")
@@ -214,6 +217,8 @@ def generate_markdown_report(arr_df: pd.DataFrame, compute_df: pd.DataFrame, tod
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     lines = [
         f"# OpenAI vs Anthropic ARR 브리핑 ({today_str} KST)",
+        "",
+        f"*{REPORT_CREDIT}*",
         "",
         "소스: [Epoch AI - Data on AI companies](https://epoch.ai/data/ai-companies) (CC-BY)",
         "",
@@ -279,7 +284,10 @@ def send_telegram_briefing(arr_df: pd.DataFrame, compute_df: pd.DataFrame, today
 
     tag = "🆕 신규 업데이트" if is_new else "📊 정기 현황 확인"
     summary_lines = build_summary_lines(arr_df, compute_df)
-    text = f"🤖 <b>OpenAI vs Anthropic ARR 브리핑 ({today_str})</b> [{tag}]\n\n" + "\n".join(summary_lines)
+    text = (
+        f"🤖 <b>OpenAI vs Anthropic ARR 브리핑 ({today_str})</b> [{tag}]\n"
+        f"<i>{REPORT_CREDIT}</i>\n\n" + "\n".join(summary_lines)
+    )
 
     resp = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -294,7 +302,7 @@ def send_telegram_briefing(arr_df: pd.DataFrame, compute_df: pd.DataFrame, today
         with open(CHART_PATH, "rb") as img_f:
             p_resp = requests.post(
                 f"https://api.telegram.org/bot{token}/sendPhoto",
-                data={"chat_id": chat_id, "caption": f"📈 OpenAI vs Anthropic ARR & Compute Spend ({today_str})"},
+                data={"chat_id": chat_id, "caption": f"📈 OpenAI vs Anthropic ARR & Compute Spend ({today_str})\n{REPORT_CREDIT}"},
                 files={"photo": img_f},
                 timeout=30,
             )

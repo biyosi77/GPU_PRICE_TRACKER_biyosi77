@@ -32,6 +32,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from report_branding import REPORT_CREDIT, add_chart_credit
+
 KST = timezone(timedelta(hours=9))
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -654,6 +656,7 @@ def generate_daily_charts(
         fontsize=8.5,
     )
     plt.tight_layout(rect=[0.01, 0.035, 0.99, 0.94])
+    add_chart_credit(fig, footer_y=0.015)
     plt.savefig(CHART_PATH, dpi=180, facecolor=bg_outer)
     plt.close(fig)
     print(f"[Chart] Saved daily trend chart to {CHART_PATH}")
@@ -689,6 +692,8 @@ def generate_markdown_report(df: pd.DataFrame, target_date: str) -> str:
 
     lines = [
         f"# AI GPU 일일 임대가격 & 시계열 변동폭 브리핑 ({target_date} KST)",
+        "",
+        f"*{REPORT_CREDIT}*",
         "",
         "단위: USD / GPU / hour · 소스: Vast.ai, RunPod, Price of Compute",
         "",
@@ -738,7 +743,10 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
     order_map = {m: i for i, m in enumerate(TARGET_MODELS)}
     today_df = today_df.assign(_order=today_df["gpu_model"].map(lambda x: order_map.get(x, 999))).sort_values("_order")
 
-    msg_lines = [f"📊 <b>AI GPU 일일 임대가격 브리핑 ({target_date})</b>\n"]
+    msg_lines = [
+        f"📊 <b>AI GPU 일일 임대가격 브리핑 ({target_date})</b>",
+        f"<i>{REPORT_CREDIT}</i>\n",
+    ]
     for _, r in today_df.iterrows():
         avail = int(r["vast_available_gpus"]) if pd.notna(r["vast_available_gpus"]) else 0
         badge = "🆕 " if r["gpu_model"] in WATCH_MODELS else ""
@@ -760,7 +768,7 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
         with open(CHART_PATH, "rb") as img_f:
             p_resp = requests.post(
                 f"https://api.telegram.org/bot{token}/sendPhoto",
-                data={"chat_id": chat_id, "caption": f"📈 AI GPU 30일 임대가격 추이 ({target_date})"},
+                data={"chat_id": chat_id, "caption": f"📈 AI GPU 30일 임대가격 추이 ({target_date})\n{REPORT_CREDIT}"},
                 files={"photo": img_f},
                 timeout=30,
             )

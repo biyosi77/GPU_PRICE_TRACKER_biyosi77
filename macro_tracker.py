@@ -5,6 +5,8 @@ from datetime import datetime, timezone, timedelta
 import requests
 import yfinance as yf
 
+from report_branding import REPORT_CREDIT
+
 KST = timezone(timedelta(hours=9))
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -102,7 +104,11 @@ def fetch_top_news(limit: int = 5):
 
 def build_message() -> str:
     now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
-    lines = ["<b>📊 미국 증시 &amp; 거시지표 모닝 브리핑</b>", f"<i>기준: {now_kst}</i>\n"]
+    lines = [
+        "<b>📊 미국 증시 &amp; 거시지표 모닝 브리핑</b>",
+        f"<i>기준: {now_kst}</i>",
+        f"<i>{REPORT_CREDIT}</i>\n",
+    ]
 
     for section, items in TICKERS.items():
         lines.append(f"<b>[{section}]</b>")

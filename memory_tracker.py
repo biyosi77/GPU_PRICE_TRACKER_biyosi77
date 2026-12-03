@@ -27,6 +27,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from report_branding import REPORT_CREDIT, add_chart_credit
+
 KST = timezone(timedelta(hours=9))
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -286,6 +288,7 @@ def generate_memory_chart(df: pd.DataFrame, days: int = 2000) -> Path:
         fontsize=8.5,
     )
     plt.tight_layout(rect=[0.01, 0.035, 0.99, 0.94])
+    add_chart_credit(fig, footer_y=0.015)
     plt.savefig(CHART_PATH, dpi=180, facecolor=bg_outer)
     plt.close(fig)
     print(f"[Chart] Saved memory trend chart to {CHART_PATH}")
@@ -305,6 +308,8 @@ def generate_markdown_report(df: pd.DataFrame, target_date: str) -> str:
 
     lines = [
         f"# DRAM · NAND Flash 일일 가격 브리핑 ({target_date} KST)",
+        "",
+        f"*{REPORT_CREDIT}*",
         "",
         "단위: USD · 출처: [DRAMeXchange](https://www.dramexchange.com/) 무료 공개 시세",
         "",
@@ -334,7 +339,10 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
         return
 
     row = df[df["date"] == target_date].iloc[-1]
-    msg_lines = [f"💾 <b>DRAM · NAND 일일 시세 브리핑 ({target_date})</b>\n"]
+    msg_lines = [
+        f"💾 <b>DRAM · NAND 일일 시세 브리핑 ({target_date})</b>",
+        f"<i>{REPORT_CREDIT}</i>\n",
+    ]
     for item in CHART_ITEMS + ["DDR5 8GB Contract", "NAND 128Gb MLC Contract"]:
         val = row.get(item)
         if pd.isna(val):
@@ -354,7 +362,7 @@ def send_telegram_briefing(df: pd.DataFrame, target_date: str) -> None:
         with open(CHART_PATH, "rb") as img_f:
             p_resp = requests.post(
                 f"https://api.telegram.org/bot{token}/sendPhoto",
-                data={"chat_id": chat_id, "caption": f"📈 DRAM & NAND 일별 가격 추이 ({target_date})"},
+                data={"chat_id": chat_id, "caption": f"📈 DRAM & NAND 일별 가격 추이 ({target_date})\n{REPORT_CREDIT}"},
                 files={"photo": img_f},
                 timeout=30,
             )
